@@ -1,6 +1,6 @@
 {
   "name": "@rayadesu/dsh-window",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Session-scoped context window switcher as a DSH composer control (maintained continuation of dsh-context-window-picker)",
   "type": "module",
   "main": "index.js",
@@ -55,7 +55,7 @@
     "manifestVersion": 1
   },
   "engines": {
-    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+    "dsh": ">=0.2.1-rc.2 <0.4.0-0"
   },
   "peerDependencies": {
     "react": "^18.2.0",
