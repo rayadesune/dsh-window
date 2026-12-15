@@ -39,7 +39,8 @@ git clone https://github.com/rayadesune/dsh-window.git
 1. 输入框工具行里，**模型按钮左边**有一个 **`1M`** 这样的纯文字按钮 —— 不带图标、不带箭头。
 2. 点一下**直接展开档位菜单**（和「允许完全访问」那个审批按钮同一套 `Menu` 组件）：
    - 默认（跟随模型）
-   - 300K（只列出不超过当前模型默认窗口的档位；
+   - 300K（只列出不超过当前模型默认窗口的档位；目录查询失败时会列出全部档位、
+     由服务端的上下限校验兜底；
      选中与默认相同的档位等同于回到「默认」）
    当前档位右侧有勾选标记。
 3. 选中后菜单关闭、焦点回到按钮，覆盖立即写入当前会话；
@@ -91,9 +92,14 @@ git clone https://github.com/rayadesune/dsh-window.git
 - `Session#requestHeader` 在覆盖生效期间夹紧 `config.maxTokens`，
   避免压缩策略拿旧的 256K 完成预留去比新的小窗口而直接抛错。
 
-客户端与宿主之间走本机回环 JSON 接口：
-`GET /dsh-window/api/{state,health}`、`POST /dsh-window/api/set`，
-请求校验 Host 为回环地址、拒绝 `sec-fetch-site: cross-site` 与非同源 `Origin`。
+客户端与宿主之间走本机回环 JSON 接口（路径固定挂在**根路径**，与宿主注册的
+exact 路由一致，页面部署在子路径下也能命中）：
+`GET /dsh-window/api/{state,health}`、`POST /dsh-window/api/set`。
+请求校验与平台自带的 `isTrustedApiRequest` 对齐：Host 必须是回环地址
+（`localhost`/`[::1]`/`127.x.x.x`，不含 `0.0.0.0`/`::`）或 `webRuntime.trustedHosts`
+里的精确 `host[:port]`，回环 Host 从远程 socket 进来直接拒绝；
+拒绝 `sec-fetch-site: cross-site`；`Origin` 缺失、为 `dsh-app://app` 或与 Host
+**全 authority（host:port）同源**。详见 [SECURITY.md](SECURITY.md)。
 
 ## 压缩阈值
 
@@ -132,9 +138,12 @@ git clone https://github.com/rayadesune/dsh-window.git
 ## 文件
 
 - `index.js` — 宿主插件（llm 拦截、按会话覆盖、回环 API）
-- `client.js` — 客户端 UI（工具行按钮 + 同卡切页的档位卡片）
+- `client.js` — 客户端 UI（工具行按钮 + `Menu` 档位菜单）
 - `cordis.patch.yml` — bundle patch，插入宿主插件行
-- `locale/{zh,en}.json` — 插件管理器 / 市场展示元数据
+- `locale/{zh,en}.json` — 插件管理器 / 市场展示元数据（控件内文案在 `client.js` 内联字典）
+- `test/` — 单测与生命周期测试（`npm test`，零依赖 `node --test`）
+- `scripts/compat-gate.mjs` — dsh 兼容性门回归（`npm run compat`）
+- `SECURITY.md` / `CHANGELOG.md` / `CONTRIBUTING.md` — 安全模型、变更记录、贡献指南
 - `icon.svg` — 插件图标
 
 ## 已验证
@@ -146,6 +155,12 @@ git clone https://github.com/rayadesune/dsh-window.git
   `contextWindow`，`request/header.maxTokens` 同步收紧。
 - 客户端：`node --check client.js` 通过；菜单走原生 `Menu`，客户端里没有自绘卡片、
   没有焦点/定位/外部点击代码，也没有官方 CSS 哈希解析。
+- 测试：`npm test` 28 项全绿（含并发压缩归因、信任围栏、补丁还原等生命周期用例）；
+  `npm run compat` 用运行时自带的 `evaluatePluginCompatibility` 验证 `engines.dsh`。
+- **待复测**（升级 dsh 运行时后必做）：`compaction-basic` 构造期会把配置解耦成
+  冻结副本，本插件的阈值切换依赖引擎在**定价时**逐字段读 `engine.config`。
+  0.2.x 已实测成立；换新运行时后请重新验证「选 300K → 阈值 307200」，
+  `/dsh-window/api/health` 的 `diagnostics.policyViewHits` 大于 0 即代表视图确实在被读取。
 
 > 改 profile 的 `cordis.patch.yml`（例如换档位）由 HMR 热加载，连 `index.js`
 > 的新代码也会一起重新求值，不需要重启 DSH。`client.js` 仍需刷新窗口。
@@ -163,8 +178,11 @@ git clone https://github.com/rayadesune/dsh-window.git
 | `/dsh-window/api/set` | POST | 设置或（传 `null`）清除本会话覆盖 |
 | `/dsh-window/api/health` | GET | patch 计数与当前配置（诊断用） |
 
-请求会被校验：Host 必须是回环地址或 `webRuntime.trustedHosts` 中的授权域，
-拒绝 `sec-fetch-site: cross-site`，且 `Origin` 必须缺失、为 `dsh-app://app` 或与 Host 同源。
+请求会被校验（详见 [SECURITY.md](SECURITY.md)）：Host 必须是回环地址或
+`webRuntime.trustedHosts` 中的精确 `host[:port]` 授权域，且不接受远程 socket 伪造的
+回环 Host；拒绝 `sec-fetch-site: cross-site`；`Origin` 必须缺失、为 `dsh-app://app`
+或与 Host 全 authority 同源。此外这些路由沿用平台 `webServer` 的默认
+`auth: 'required'`——没有已认证 Peer 的请求在进入插件代码前就会被 503 拦下。
 
 ## 已知限制
 

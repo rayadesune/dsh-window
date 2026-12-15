@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to this project are documented here.
+Format: [Keep a Changelog](https://keepachangelog.com/); versions: [SemVer](https://semver.org/).
+
+## [Unreleased]
+
+Audit hardening (robustness / performance / contract alignment):
+
+- **Attribution**: compaction runs now bind their session through
+  `AsyncLocalStorage`; concurrent compactions and sibling sessions can no
+  longer inherit another session's window override.
+- **Trust fence**: aligned with the platform's `isTrustedApiRequest` — full
+  `host:port` authority comparison for `Origin` and `trustedHosts`, loopback
+  tightened to `localhost`/`[::1]`/`127.x.x.x` (the unspecified addresses
+  `0.0.0.0`/`::` are no longer trusted), and a loopback `Host` from a remote
+  socket is rejected.
+- **Catalog lookups**: cached per `provider:model` (60 s TTL, bounded) and
+  abortable (3 s timeout), so a hanging adapter can no longer freeze the HTTP
+  route or the UI; client fetches now carry a 5 s timeout.
+- **Compaction policy**: the "threshold = window" flip now only applies while
+  the override actually shrinks the routed window; non-overridden sessions
+  keep the shipped policy and their real completion reservation even during
+  compaction.
+- **Contract fixes**: a `configure` callback returning `void` no longer
+  collapses the call controls; `requestHeader`/`prepareCall` wrappers forward
+  all arguments; rebuilt host objects preserve prototypes and property
+  descriptors.
+- **API semantics**: invalid session ids return 400 (previously a silent
+  "no session"); oversized bodies return 413 with `connection: close`;
+  internal error details are no longer echoed to clients; models whose own
+  window is below `minimumWindow` are settable again (dead zone removed).
+- **Diagnostics**: `/dsh-window/api/health` now reports seam status
+  (`llm` / `requestHeader` / `compaction` / `webRoutes`), policy-view hit
+  counts and the last internal error; silent early-returns log a warning.
+- **Client**: session switches reset the stale window immediately; write
+  failures show "切换失败" (`panel.failed`) and stay retryable; double submits
+  are guarded synchronously; only the current model publishes its catalog
+  pair; API paths resolve to the page origin root (sub-path deployments work);
+  the module loader is optional so the file can be imported outside a browser.
+- **Engineering**: 28 unit/lifecycle tests (`npm test`, zero dependencies via
+  `node --test`), the dsh compatibility-gate regression (`npm run compat`),
+  a CI workflow, and `SECURITY.md` / `CONTRIBUTING.md`.
+
+## [0.4.4] - 2026-12-15
+
+- `engines.dsh` widened to `>=0.2.1-rc.2 <0.4.0-0` so the plugin loads on the
+  0.3.0 release line (0.3.0-rc.x previously fell outside `<0.3.0-0`).
+
+## [0.4.3] - 2026-11-10
+
+- Keep only the 300K preset; register the client module factory under the
+  package name; bundle patch module specifier fix.
