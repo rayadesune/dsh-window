@@ -3,7 +3,7 @@
 All notable changes to this project are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/); versions: [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.4.5] - 2026-12-16
 
 Audit hardening (robustness / performance / contract alignment):
 
