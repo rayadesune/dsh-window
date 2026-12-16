@@ -1,6 +1,6 @@
 /**
  * Client-half tests: the bundle must stay loadable as a classic script, and its
- * pure helpers must format/fill predictably. `node --test test/`.
+ * pure helpers must format/fill predictably. `node --test`.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

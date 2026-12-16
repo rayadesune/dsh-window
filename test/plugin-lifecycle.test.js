@@ -1,7 +1,7 @@
 /**
  * Lifecycle tests for the host half: seam patch/restore, per-session window
  * attribution under interleaved compactions, the request-header clamp and the
- * local HTTP API (trust fence included). `node --test test/`.
+ * local HTTP API (trust fence included). `node --test`.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -16,7 +16,7 @@ Thanks for helping maintain `@rayadesu/dsh-window`.
 
 ```bash
 node --check index.js && node --check client.js
-node --test test/
+node --test
 node scripts/compat-gate.mjs   # needs network; reproduces dsh's load gate
 ```
 

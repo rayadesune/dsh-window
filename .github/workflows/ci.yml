@@ -15,7 +15,7 @@ jobs:
       - name: syntax
         run: node --check index.js && node --check client.js
       - name: tests
-        run: node --test test/
+        run: node --test
       - name: package contents
         run: npm pack --dry-run
       - name: dsh compatibility gate

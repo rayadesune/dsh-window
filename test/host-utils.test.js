@@ -1,5 +1,5 @@
 /**
- * Pure-function tests for the host half's helpers. `node --test test/`.
+ * Pure-function tests for the host half's helpers. `node --test`.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
