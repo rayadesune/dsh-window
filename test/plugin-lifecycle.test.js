@@ -296,7 +296,8 @@ test('interleaved compactions never cross-attribute llm calls', async () => {
   assert.equal(pricingA.window, 307200);
   assert.equal(pricingA.reserved, 0, 'an overriding session prices with a zero reservation');
   assert.equal(pricingA.ratio, 1);
-  assert.equal(pricingA.headroom, 0);
+  // DSH 0.4.0: the minimal valid headroom for the default minSummaryTokens (16384).
+  assert.equal(pricingA.headroom, 21_846);
   assert.equal(pricingB.window, BASE_WINDOW);
   assert.equal(pricingB.reserved, 100_000, 'an ordinary session keeps its real reservation');
   assert.equal(pricingB.ratio, 0.8);

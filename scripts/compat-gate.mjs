@@ -24,8 +24,9 @@ import { fileURLToPath } from 'node:url';
 
 const APP_BOOT_VERSION = '0.3.0-rc.2';
 const MATRIX = [
-  { runtime: '0.2.2-rc.5', expect: 'ALLOW' },
-  { runtime: '0.3.0-rc.2', expect: 'ALLOW' },
+  { runtime: '0.4.0-rc.2', expect: 'ALLOW' },
+  { runtime: '0.4.0', expect: 'ALLOW' },
+  { runtime: '0.3.0-rc.2', expect: 'DENY' },
   { runtime: '0.0.1', expect: 'DENY' },
 ];
 
