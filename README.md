@@ -45,7 +45,7 @@ git clone https://github.com/rayadesune/dsh-window.git
    当前档位右侧有勾选标记。
 3. 选中后菜单关闭、焦点回到按钮，覆盖立即写入当前会话；
    再发一条消息，`request/context` 事件里的上下文窗口即为新值。
-4. 新建会话不携带该选择，自动回到适配器目录里的默认窗口。
+4. 新建会话不携带该选择，自动回到适配器目录里的默认窗口（配置了 `defaultWindow` 时回到该窗口）。
 
 菜单的定位、材质、键盘行走（`↑`/`↓`/`Tab`/`Enter`/`Esc`）、选中后回焦、点击外部关闭
 全部由原生 `Menu` 组件负责，插件不重写其中任何一条。
@@ -103,8 +103,8 @@ exact 路由一致，页面部署在子路径下也能命中）：
 
 ## 压缩阈值
 
-自动压缩由 `compaction-basic` 按路由到的窗口定价。官方规则是
-`阈值 = min(窗口 × 0.8, 窗口 − 本次输出预留 − headroom)`，默认 headroom 64K。
+自动压缩由 `compaction-basic` 按路由到的窗口定价。DSH 0.4.0 的官方规则是
+`阈值 = min(窗口 × 0.9, 窗口 − 32768)`（不再扣本次输出预留，headroom 固定 32K）。
 这套参数是按 Profile 里的目录窗口（例如 1M）调的，所以只改窗口不改阈值时，
 选了 300K 的会话仍会在 1M 的压力点上才压缩 —— 请求早就超窗了。
 
@@ -112,19 +112,23 @@ exact 路由一致，页面部署在子路径下也能命中）：
 
 | 档位 | 压缩阈值 | 规则 |
 | --- | --- | --- |
-| 默认 | `min(窗口 × 0.8, 窗口 − 预留 − headroom)` | 官方规则，插件不干预 |
-| 300K | **307,200** | 等于所选窗口本身 |
+| 默认 | `min(窗口 × 0.9, 窗口 − 32768)` | 官方规则，插件不干预 |
+| 300K | **285,354** | 所选窗口减去最小合法余量 21,846 |
 
-阈值等于整个窗口之所以安全：覆盖只缩小 DSH 的**规划**窗口，适配器真实的
+DSH 0.4.0 在构造压缩策略时会校验：触发阈值之上剩余的空间（按输出上限折算后）
+必须至少能给摘要请求留出 `minSummaryTokens`（默认 16,384）。覆盖会话仍用
+`thresholdRatio 1`，但 `headroomTokens` 改为刚好通过校验的最小值
+`ceil(minSummaryTokens × 4 / 3)`（默认 16,384 → **21,846**，再小 1 都不行），
+因此阈值 = 窗口 − 21,846。默认会话透传官方配置对象，不干预。
+
+阈值略低于整个窗口之所以安全：覆盖只缩小 DSH 的**规划**窗口，适配器真实的
 `contextWindow` 仍是目录里的值（这台机器是 1M）。请求实际能装下的空间没有变小，
-所以「到 300K 才压缩」不会超窗，只是把压缩点推到了 300K。
+所以「接近 300K 才压缩」不会超窗，只是把压缩点推到了窗口附近。
 
 实现上，宿主半边在 `compaction` 服务的 `compactIfNeeded` / `compactNow` 外面包一层，
-把当前会话绑定到这次调用；`llm.resolveModelInfo` 返回覆盖窗口后，定价那一拍
-把 `Session#requestHeader().config.maxTokens` 报成 0（只在同一个 tick 内，下一个宏任务就恢复），
-于是 `compaction-basic` 算出 `阈值 = min(窗口 × 1, 窗口 − 0 − 0) = 窗口`。
-策略视图按会话取值（覆盖会话 `thresholdRatio 1` + `headroom 0`，其余会话透传官方配置对象），
-默认会话完全不会被改写。
+把当前会话绑定到这次调用；`llm.resolveModelInfo` 返回覆盖窗口后，`compaction-basic`
+读取策略视图里的 `thresholdRatio` 与 `headroomTokens` 定价（覆盖会话为
+`ratio 1` + 最小合法 headroom，其余会话透传官方配置对象），默认会话完全不会被改写。
 
 ## 配置（bundle patch 或 profile patch 里可改）
 
@@ -134,6 +138,7 @@ exact 路由一致，页面部署在子路径下也能命中）：
 | `completionRatio` | `0.25` | 单次输出上限 ≤ 窗口 × 该比例 |
 | `headroomTokens` | `65536` | 与压缩策略的 headroom 对齐，保证压缩不会因预留不足报错 |
 | `minimumWindow` | `131072` | 最小可选窗口；低于它的模型只显示「默认」 |
+| `defaultWindow` | `0` | 未手动选档位的会话统一使用的窗口；`0` 为不启用（超过模型自带窗口时等同不启用） |
 
 ## 文件
 
@@ -148,19 +153,20 @@ exact 路由一致，页面部署在子路径下也能命中）：
 
 ## 已验证
 
-- 宿主：`GET /dsh-window/api/state` 在当前模型（base 1048576）上给出
-  `默认 → 阈值 720896`（官方规则）、`300K → 307200`，
-  `compaction.mode` 分别为 `official` / `window`；`POST /api/set` 设值、越界、
-  回默认三条路径都验证过。覆盖后下一条请求的 `request/context` 记录新的
-  `contextWindow`，`request/header.maxTokens` 同步收紧。
+- 宿主（DSH 0.4.0-rc.2，512,000 基准窗口的模型）：`GET /dsh-window/api/state` 给出
+  `默认 → 阈值 460,800`（官方规则）、覆盖 131,072 → 阈值 109,226，
+  `compaction.mode` 分别为 `official` / `window`；`POST /api/set` 设值与传 `null`
+  清回默认两条路径都验证过。覆盖后下一条请求的 `request/context` 记录新的
+  `contextWindow`，`request/header.maxTokens` 同步收紧（由既有单测覆盖）。
 - 客户端：`node --check client.js` 通过；菜单走原生 `Menu`，客户端里没有自绘卡片、
   没有焦点/定位/外部点击代码，也没有官方 CSS 哈希解析。
 - 测试：`npm test` 28 项全绿（含并发压缩归因、信任围栏、补丁还原等生命周期用例）；
   `npm run compat` 用运行时自带的 `evaluatePluginCompatibility` 验证 `engines.dsh`。
 - **待复测**（升级 dsh 运行时后必做）：`compaction-basic` 构造期会把配置解耦成
   冻结副本，本插件的阈值切换依赖引擎在**定价时**逐字段读 `engine.config`。
-  0.2.x 已实测成立；换新运行时后请重新验证「选 300K → 阈值 307200」，
-  `/dsh-window/api/health` 的 `diagnostics.policyViewHits` 大于 0 即代表视图确实在被读取。
+  DSH 0.4.0-rc.2 下已核对 `/api/state` 返回的阈值（默认 460,800、覆盖 131,072 →
+  109,226）；真实会话里触发一次自动压缩、确认 `/dsh-window/api/health` 的
+  `diagnostics.policyViewHits` 大于 0 仍待补测。
 
 > 改 profile 的 `cordis.patch.yml`（例如换档位）由 HMR 热加载，连 `index.js`
 > 的新代码也会一起重新求值，不需要重启 DSH。`client.js` 仍需刷新窗口。

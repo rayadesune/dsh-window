@@ -8,12 +8,12 @@
  *     clamped to fit it. The frozen prepared call stays internally consistent
  *     because `maxTokens` is changed through the supported `configure` callback.
  *  2. **Compaction threshold** — `compaction-basic` prices pressure from the
- *     routed window with its own defaults (0.8 × window, capped by
- *     `window - reservation - headroom`). Those are tuned for the catalog window,
- *     so an override also swaps the policy object it reads (ratio 1, headroom 0)
- *     and reports no completion reservation for that single pricing step: the
- *     threshold becomes the selected window itself. Sessions without an override
- *     keep the shipped policy object untouched.
+ *     routed window with its own defaults (0.9 × window, capped by
+ *     `window - headroom`). Those are tuned for the catalog window, so an
+ *     override also swaps the policy object it reads: ratio 1 with the smallest
+ *     headroom that still leaves a summary request minSummaryTokens of output,
+ *     so the threshold sits just under the selected window itself. Sessions
+ *     without an override keep the shipped policy object untouched.
  *
  * `Session#requestHeader` is clamped while an override is live so the request
  * envelope never reserves more output than the smaller window can hold.
@@ -35,13 +35,18 @@ const MAX_CATALOG_CACHE = 64;
 const CATALOG_TTL_MS = 60 * 1000;
 const CATALOG_TIMEOUT_MS = 3 * 1000;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_.:@-]{1,200}$/;
-/** compaction-basic's shipped pressure ratio; only used to report the default path. */
-const OFFICIAL_THRESHOLD_RATIO = 0.8;
+/** compaction-basic's shipped pressure ratio and headroom (DSH 0.4.0); report-only. */
+const OFFICIAL_THRESHOLD_RATIO = 0.9;
+const OFFICIAL_HEADROOM_TOKENS = 32768;
 const DEFAULT_SETTINGS = {
   presets: [307200],
   completionRatio: 0.25,
   headroomTokens: 65536,
   minimumWindow: 131072,
+  // Local patch: when > 0, every session without an explicit override uses
+  // this window (min'ed with the model's catalog window) instead of following
+  // the model default. 0 keeps stock behaviour.
+  defaultWindow: 0,
 };
 
 export const name = 'dsh-window';
@@ -58,6 +63,8 @@ const compactionScope = new AsyncLocalStorage();
 
 export function apply(ctx, config) {
   const settings = normalizeSettings(config);
+  /** Headroom of the override policy view, learned from the engine config. */
+  let overrideHeadroom = summaryHeadroom(undefined);
   /** sessionId -> requested context window */
   const overrides = new Map();
   /** sessionId -> output reservation derived from the last resolution */
@@ -121,8 +128,18 @@ export function apply(ctx, config) {
   function requestedWindow() {
     const sessionId = activeSessionId();
     if (sessionId === undefined) return undefined;
-    const requested = overrides.get(sessionId);
+    const explicit = overrides.get(sessionId);
+    const requested = explicit === undefined
+      ? (settings.defaultWindow > 0 ? settings.defaultWindow : undefined)
+      : explicit;
     return requested === undefined ? undefined : { sessionId, requested };
+  }
+
+  /** Override value the UI/status should report for a session. */
+  function requestedFor(sessionId) {
+    const explicit = overrides.get(sessionId);
+    if (explicit !== undefined) return explicit;
+    return settings.defaultWindow > 0 ? settings.defaultWindow : undefined;
   }
 
   /** Record whether the override actually shrank the window in the last resolution. */
@@ -214,9 +231,9 @@ export function apply(ctx, config) {
       markEffective(active.sessionId, resolution.changed);
       if (resolution.changed !== true) return info;
       // compaction-basic reads the completion reservation from
-      // `session.requestHeader().config.maxTokens` inside this same async span
-      // (dsh-compaction-basic/lib/index.js:789); zeroing it there makes the
-      // threshold the window itself.
+      // `session.requestHeader().config.maxTokens` inside this same async span.
+      // In DSH 0.4.0 it no longer enters the pressure threshold; zero it for the
+      // override span all the same.
       if (compactionScope.getStore()?.sessionId === active.sessionId) armZeroReservation(active.sessionId);
       const defaultMaxTokens = completionLimit(settings, resolution.effective, info?.defaultMaxTokens);
       remember(active.sessionId, defaultMaxTokens, false);
@@ -322,12 +339,25 @@ export function apply(ctx, config) {
   // --------------------------------------------------- compaction threshold
 
   /**
+   * Smallest headroom that satisfies compaction-basic 0.4.0's config check at
+   * thresholdRatio 1: a summary request must still get minSummaryTokens of
+   * output out of the room above the trigger (fittedOutputCap).
+   */
+  function summaryHeadroom(shipped) {
+    const maxTokens = Number.isInteger(shipped?.maxTokens) && shipped.maxTokens > 0 ? shipped.maxTokens : 65536;
+    const minSummary = Number.isInteger(shipped?.minSummaryTokens) && shipped.minSummaryTokens > 0
+      ? shipped.minSummaryTokens
+      : Math.min(16384, maxTokens);
+    return minSummary <= 32768 * 3 ? Math.ceil((minSummary * 4) / 3) : minSummary + 32768;
+  }
+
+  /**
    * The policy object `compaction-basic` reads. Getters keep the shipped values
-   * for every ordinary session and report `ratio 1` + `headroom 0` only while an
-   * *effective* overriding session is being priced. The hit counter proves the
-   * engine reads this view at pricing time: compaction-basic resolves its own
-   * frozen config copy in the constructor, so the swap must land on
-   * `engine.config` and be read per pricing step.
+   * for every ordinary session and report ratio 1 with the minimal valid
+   * headroom only while an *effective* overriding session is being priced. The
+   * hit counter proves the engine reads this view at pricing time:
+   * compaction-basic resolves its own frozen config copy in the constructor, so
+   * the swap must land on `engine.config` and be read per pricing step.
    */
   function policyView(shipped) {
     const overriding = () => {
@@ -348,7 +378,7 @@ export function apply(ctx, config) {
     });
     Object.defineProperty(view, 'headroomTokens', {
       enumerable: true,
-      get: () => (overriding() ? 0 : shipped.headroomTokens),
+      get: () => (overriding() ? summaryHeadroom(shipped) : shipped.headroomTokens),
     });
     return view;
   }
@@ -380,6 +410,7 @@ export function apply(ctx, config) {
       return;
     }
     const view = policyView(shipped);
+    overrideHeadroom = summaryHeadroom(shipped);
     const patchedIfNeeded = bindSession(shippedIfNeeded);
     const patchedNow = bindSession(shippedNow);
     scope.effect(() => {
@@ -398,20 +429,27 @@ export function apply(ctx, config) {
 
   // ------------------------------------------------------------------- API
 
-  /** Pressure point the engine will use; `official` is DSH's own rule. */
+  /** Pressure point the engine will use; `official` is DSH 0.4.0's own rule. */
   function compactionInfo(sessionId, window, overridden) {
     if (!Number.isInteger(window) || window <= 0) return null;
-    if (overridden) return { mode: 'window', ratio: 1, headroom: 0, reserved: 0, threshold: window };
+    if (overridden) {
+      const headroom = overrideHeadroom;
+      const threshold = Math.max(0, Math.floor(Math.min(window, window - headroom)));
+      return { mode: 'window', ratio: 1, headroom, reserved: 0, threshold };
+    }
     const reservation = reservations.get(sessionId);
     const reserved = Number.isInteger(reservation) ? reservation : completionLimit(settings, window, undefined);
-    const headroom = settings.headroomTokens;
-    const budget = Math.max(0, window - reserved - headroom);
-    const threshold = Math.floor(Math.min(window * OFFICIAL_THRESHOLD_RATIO, budget));
+    const headroom = OFFICIAL_HEADROOM_TOKENS;
+    const threshold = Math.floor(Math.min(window * OFFICIAL_THRESHOLD_RATIO, window - headroom));
     return { mode: 'official', ratio: OFFICIAL_THRESHOLD_RATIO, headroom, reserved, threshold: Math.max(0, threshold) };
   }
 
   function describe(sessionId, base, requested) {
     const hasBase = Number.isInteger(base) && base > 0;
+    // A default window larger than a small model's catalog window is a no-op:
+    // report it like "no override" so the UI and compaction stay on the
+    // official path for that model.
+    if (hasBase && Number.isInteger(requested) && requested > base) requested = undefined;
     const hasOverride = Number.isInteger(requested);
     // The override only *shrinks*: when the catalog is already smaller it is a
     // no-op and must not flip the compaction policy to "threshold = window".
@@ -470,7 +508,7 @@ export function apply(ctx, config) {
     const sessionId = query.get('sessionId') ?? '';
     const base = await catalogWindow(query.get('provider') ?? '', query.get('model') ?? '');
     if (!SESSION_ID_PATTERN.test(sessionId)) return writeJson(res, 400, { ok: false, error: 'invalid session id' });
-    return writeJson(res, 200, describe(sessionId, base, overrides.get(sessionId)));
+    return writeJson(res, 200, describe(sessionId, base, requestedFor(sessionId)));
   }
 
   async function handleSet(req, res) {
@@ -639,6 +677,7 @@ export function normalizeSettings(input) {
     completionRatio: clampNumber(source.completionRatio, 0.05, 0.9, DEFAULT_SETTINGS.completionRatio),
     headroomTokens: Math.max(0, Math.floor(clampNumber(source.headroomTokens, 0, 1e7, DEFAULT_SETTINGS.headroomTokens))),
     minimumWindow: Math.max(8192, Math.floor(clampNumber(source.minimumWindow, 8192, 1e8, DEFAULT_SETTINGS.minimumWindow))),
+    defaultWindow: Math.max(0, Math.floor(clampNumber(source.defaultWindow, 0, 1e8, DEFAULT_SETTINGS.defaultWindow))),
   };
 }
 

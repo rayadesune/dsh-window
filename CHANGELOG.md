@@ -3,6 +3,22 @@
 All notable changes to this project are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/); versions: [SemVer](https://semver.org/).
 
+## [0.4.6] - 2027-01-01
+
+Compatibility with DSH 0.4.0-rc.2 (no release since 0.4.5):
+
+- `engines.dsh` is now `^0.4.0-rc.2`.
+- DSH 0.4.0 no longer deducts the request output cap from the compaction
+  pressure trigger, and validates that the trigger leaves `minSummaryTokens`
+  of summary output. The override policy view now uses ratio 1 with the
+  minimal valid headroom (`ceil(minSummaryTokens * 4 / 3)` = 21846 for the
+  default 16384) instead of headroom 0. The read-only default report follows
+  the 0.4.0 shipped defaults (ratio 0.9, headroom 32768).
+- Adds an optional `defaultWindow` setting (0 by default, which keeps the
+  stock behaviour) so sessions without an explicit pick can use one
+  configured window.
+- Updates `scripts/compat-gate.mjs` to the DSH 0.4.x matrix.
+
 ## [0.4.5] - 2026-12-16
 
 Audit hardening (robustness / performance / contract alignment):
